@@ -25,6 +25,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.databinding.DialogBookChangeSourceBinding
+import io.legado.app.databinding.DialogChangeSourceFilterBinding
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
@@ -299,6 +300,8 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
                 viewModel.onLoadWordCountChecked(item.isChecked)
             }
 
+            R.id.menu_change_source_filter -> showFilterDialog()
+
             R.id.menu_start_stop -> viewModel.startOrStopSearch()
             R.id.menu_source_manage -> startActivity<BookSourceActivity>()
             R.id.menu_close -> dismissAllowingStateLoss()
@@ -320,6 +323,32 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
             }
         }
         return false
+    }
+
+    private fun showFilterDialog() {
+        val filterBinding = DialogChangeSourceFilterBinding.inflate(layoutInflater)
+        filterBinding.cbFilterEnabled.isChecked = AppConfig.changeSourceFilterEnabled
+        filterBinding.etTocKeyword.setText(AppConfig.changeSourceFilterTocKeyword)
+        filterBinding.etContentExcludeKeyword.setText(AppConfig.changeSourceFilterContentExcludeKeyword)
+        alert(titleResource = R.string.change_source_filter) {
+            customView { filterBinding.root }
+            okButton {
+                val enabled = filterBinding.cbFilterEnabled.isChecked
+                val tocKeyword = filterBinding.etTocKeyword.text?.toString()?.trim() ?: ""
+                val contentExcludeKeyword =
+                    filterBinding.etContentExcludeKeyword.text?.toString()?.trim() ?: ""
+                val changed = enabled != AppConfig.changeSourceFilterEnabled ||
+                    tocKeyword != AppConfig.changeSourceFilterTocKeyword ||
+                    contentExcludeKeyword != AppConfig.changeSourceFilterContentExcludeKeyword
+                AppConfig.changeSourceFilterEnabled = enabled
+                AppConfig.changeSourceFilterTocKeyword = tocKeyword
+                AppConfig.changeSourceFilterContentExcludeKeyword = contentExcludeKeyword
+                if (changed) {
+                    viewModel.startSearch()
+                }
+            }
+            cancelButton()
+        }
     }
 
     private fun scrollToDurSource() {

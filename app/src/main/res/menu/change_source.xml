@@ -52,6 +52,10 @@
         android:checkable="true"
         app:showAsAction="never" />
     <item
+        android:id="@+id/menu_change_source_filter"
+        android:title="@string/change_source_filter"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/menu_group"
         android:title="@string/group">
 

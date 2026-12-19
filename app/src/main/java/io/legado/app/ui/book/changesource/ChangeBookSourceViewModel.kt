@@ -74,6 +74,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
     private var searchBookList = arrayListOf<SearchBook>()
     private val searchBooks = Collections.synchronizedList(arrayListOf<SearchBook>())
     private val tocMap = ConcurrentHashMap<String, List<BookChapter>>()
+    private val chapterMap = ConcurrentHashMap<String, List<BookChapter>>()
     private val _changeSourceProgress = MutableStateFlow(0 to "")
     val changeSourceProgress = _changeSourceProgress.asStateFlow()
     private var tocMapChapterCount = 0
@@ -190,6 +191,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
             searchCallback?.upAdapter()
             bookSourceParts.clear()
             tocMap.clear()
+            chapterMap.clear()
             bookMap.clear()
             tocMapChapterCount = 0
             _changeSourceProgress.value = 0 to ""
@@ -215,6 +217,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
             stopSearch()
             bookSourceParts.clear()
             tocMap.clear()
+            chapterMap.clear()
             bookMap.clear()
             tocMapChapterCount = 0
             // 书源可能已被删除：原 !! 抛 NPE，execute 无 onError 会静默吞掉，
@@ -269,6 +272,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
         val loadInfo = AppConfig.changeSourceLoadInfo
         val loadToc = AppConfig.changeSourceLoadToc
         val loadWordCount = AppConfig.changeSourceLoadWordCount
+        val filterEnabled = currentChangeSourceFilter() != null
         val resultBooks = WebBook.searchBookAwait(
             source, name,
             filter = { fName, fAuthor, _ ->
@@ -276,7 +280,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
             })
         resultBooks.forEach { searchBook ->
             when {
-                loadInfo || loadToc || loadWordCount -> {
+                filterEnabled || loadInfo || loadToc || loadWordCount -> {
                     loadBookInfo(source, searchBook.toBook())
                 }
 
@@ -287,9 +291,70 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
         }
     }
 
+    private fun currentChangeSourceFilter(): ChangeSourceFilter? {
+        if (!AppConfig.changeSourceFilterEnabled) return null
+        val tocKeyword = AppConfig.changeSourceFilterTocKeyword
+        val contentExcludeKeyword = AppConfig.changeSourceFilterContentExcludeKeyword
+        if (tocKeyword.isEmpty() || contentExcludeKeyword.isEmpty()) return null
+        return ChangeSourceFilter(tocKeyword, contentExcludeKeyword)
+    }
+
+    private data class ChangeSourceFilter(
+        val tocKeyword: String,
+        val contentExcludeKeyword: String
+    )
+
+    /**
+     * 获取目录并缓存，筛选与后续目录/字数加载共用同一次请求
+     */
+    private suspend fun getChapters(source: BookSource, book: Book): List<BookChapter> {
+        val key = book.primaryStr()
+        chapterMap[key]?.let { return it }
+        val chapters = WebBook.getChapterListAwait(source, book).getOrThrow()
+        for (chapter in chapters) {
+            chapter.internString()
+        }
+        chapterMap[key] = chapters
+        return chapters
+    }
+
+    /**
+     * 换源筛选：目录中第一个标题包含关键字的章节，其正文不得包含排除关键字
+     */
+    private suspend fun passesChangeSourceFilter(
+        source: BookSource,
+        book: Book,
+        filter: ChangeSourceFilter
+    ): Boolean {
+        val chapters = try {
+            getChapters(source, book)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            AppLog.put("换源筛选获取目录失败 ${source.bookSourceName}\n${e.localizedMessage}", e)
+            return false
+        }
+        val chapterIndex = chapters.indexOfFirst { it.title.contains(filter.tocKeyword) }
+        if (chapterIndex < 0) return false
+        val chapter = chapters[chapterIndex]
+        return try {
+            val nextChapterUrl = chapters.getOrNull(chapterIndex + 1)?.url
+            val content = WebBook.getContentAwait(source, book, chapter, nextChapterUrl, false)
+            !content.contains(filter.contentExcludeKeyword)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            AppLog.put("换源筛选获取正文失败 ${source.bookSourceName}\n${e.localizedMessage}", e)
+            false
+        }
+    }
+
     private suspend fun loadBookInfo(source: BookSource, book: Book) {
         if (book.tocUrl.isEmpty()) {
             WebBook.getBookInfoAwait(source, book)
+        }
+        currentChangeSourceFilter()?.let { filter ->
+            if (!passesChangeSourceFilter(source, book, filter)) {
+                return
+            }
         }
         if (AppConfig.changeSourceLoadToc || AppConfig.changeSourceLoadWordCount) {
             loadBookToc(source, book)
@@ -301,10 +366,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
     }
 
     private suspend fun loadBookToc(source: BookSource, book: Book) {
-        val chapters = WebBook.getChapterListAwait(source, book).getOrThrow()
-        for (chapter in chapters) {
-            chapter.internString()
-        }
+        val chapters = getChapters(source, book)
         if (tocMapChapterCount < 30000) {
             tocMapChapterCount += chapters.size
             tocMap[book.primaryStr()] = chapters
@@ -367,6 +429,7 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
         execute {
             stopSearch()
             searchBookList.clear()
+            chapterMap.clear()
             if (onlyRefreshNoWordCountBook) {
                 searchBooks.filterTo(searchBookList) {
                     it.chapterWordCountText == null
